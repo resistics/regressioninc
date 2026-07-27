@@ -1,9 +1,4 @@
-# This workflow will install Python dependencies, run tests and lint with a
-# variety of Python versions
-# For more information see:
-# https://help.github.com/actions/language-and-framework-guides/using-python-with-github-actions
-
-name: Testing and coverage for commits on main or develop
+name: RegressionInC quality and compatibility
 
 on:
   push:
@@ -11,47 +6,86 @@ on:
   pull_request:
     branches: [main, develop]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        platform: [ubuntu-latest, windows-latest]
-        python-version: ["3.9", "3.10"]
-    runs-on: ${{ matrix.platform }}
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: ubuntu-latest
+            python-version: "3.14"
+          - os: windows-latest
+            python-version: "3.11"
+          - os: windows-latest
+            python-version: "3.14"
+          - os: macos-latest
+            python-version: "3.11"
+          - os: macos-latest
+            python-version: "3.14"
 
     steps:
-      - uses: actions/checkout@v3
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
         with:
+          version: "0.11.29"
           python-version: ${{ matrix.python-version }}
-      - uses: Gr1N/setup-poetry@v8
-      - run: |
-          poetry --version
-          poetry config virtualenvs.in-project true
-          poetry config --list
-      - uses: actions/cache@v3
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install locked test environment
+        run: uv sync --locked --no-default-groups --group tests
+      - name: Run source tests
+        run: uv run --locked --no-sync pytest
+
+  quality:
+    name: Quality, coverage, documentation, and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
         with:
-          path: .venv
-          key: poetry-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('poetry.lock') }}
-      - name: Install dependencies
+          version: "0.11.29"
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install complete locked environment
+        run: uv sync --locked --all-groups
+      - name: Check formatting and lint
         run: |
-          poetry config --list
-          poetry install --without docs
-      - name: Lint with flake8
-        run: poetry run flake8 regressioninc
-        if: matrix.platform == 'ubuntu-latest' && matrix.python-version == 3.9
-      - name: Check docstrings
-        run: poetry run darglint regressioninc
-        if: matrix.platform == 'ubuntu-latest' && matrix.python-version == 3.9
-      - name: Test with pytest
+          uv run --locked --no-sync ruff format --check regressioninc tests scripts
+          uv run --locked --no-sync ruff check regressioninc tests scripts
+      - name: Check documentation contracts and types
         run: |
-          poetry run coverage run -m pytest
-          poetry run coverage report
-          poetry run coverage xml
-      - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v3
-        if: ${{ matrix.platform == 'ubuntu-latest' && matrix.python-version == 3.9 }}
+          uv run --locked --no-sync pydoclint --config=pyproject.toml regressioninc
+          uv run --locked --no-sync pyrefly check --min-severity warn
+      - name: Run coverage and documentation gates
+        run: |
+          uv run --locked --no-sync python scripts/check_coverage.py
+          uv run --locked --no-sync python scripts/check_documentation.py
+      - name: Check packaging boundary
+        run: |
+          uv run --locked --no-sync python scripts/check_no_legacy_packaging.py
+          uv build --no-sources
+      - name: Store candidate distributions
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          token: ${{secrets.CODECOV_TOKEN}}
-          fail_ci_if_error: true
+          name: regressioninc-distributions
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

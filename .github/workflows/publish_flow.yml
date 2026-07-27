@@ -1,0 +1,66 @@
+name: Verify or publish a RegressionInC candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified artifacts to PyPI
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Verify and build distributions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+        with:
+          version: "0.11.29"
+          python-version: "3.11"
+      - name: Install complete locked environment
+        run: uv sync --locked --all-groups
+      - name: Run local candidate checks
+        run: |
+          uv run --locked --no-sync ruff format --check regressioninc tests scripts
+          uv run --locked --no-sync ruff check regressioninc tests scripts
+          uv run --locked --no-sync pydoclint --config=pyproject.toml regressioninc
+          uv run --locked --no-sync pyrefly check --min-severity warn
+          uv run --locked --no-sync python scripts/check_coverage.py
+          uv run --locked --no-sync python scripts/check_documentation.py
+          uv run --locked --no-sync python scripts/check_minimum_dependencies.py
+          uv run --locked --no-sync python scripts/audit_dependencies.py
+          uv run --locked --no-sync python scripts/check_no_legacy_packaging.py
+      - name: Build wheel and source distribution
+        run: uv build --no-sources
+      - name: Store distributions
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-distributions
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish with a trusted identity
+    if: ${{ inputs.publish }}
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/regressioninc
+    permissions:
+      id-token: write
+    steps:
+      - name: Retrieve distributions
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-distributions
+          path: dist/
+      - name: Publish distributions
+        uses: pypa/gh-action-pypi-publish@ba38be9e461d3875417946c167d0b5f3d385a247
